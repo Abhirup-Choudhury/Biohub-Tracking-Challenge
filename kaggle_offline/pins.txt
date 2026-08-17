@@ -1,0 +1,40 @@
+# Packages the Kaggle image does NOT already ship at a usable version.
+# Measured by scripts/kaggle_probe_and_pin.py on a real notebook; see probe/.
+# build_kaggle_bundle.sh step 3/5 downloads exactly this set (plus tracksdata
+# and tracking-cellmot, which are built from source, and minus the GPU stack).
+#
+# ADDED (absent from the image entirely) — these 10 are strictly required:
+#   bidict donfig geff geff-spec ilpy imagecodecs numcodecs pyscipopt rustworkx zarr
+#
+# UPGRADED (present in the image, but at a different version than the probe ran with):
+#   blosc2 dask polars polars-runtime-32 rich scikit-image sqlalchemy tqdm typing-extensions
+#
+#   Only polars is *required* to move: tracksdata asks for polars>=1.36 and Kaggle
+#   ships 1.35.2. The other seven are loosely specified (`dask`, `rich`, `tqdm`,
+#   `typing-extensions`, `blosc2` carry no bound at all; `scikit-image>=0.24.0`;
+#   `sqlalchemy>=2`), so Kaggle's older copies satisfy them and pip would never
+#   upgrade them on its own. They are pinned anyway so the notebook runs the exact
+#   combination the probe smoke-tested, and so a future Kaggle image bump cannot
+#   silently change them underneath us. kaggle_setup.install() applies this file
+#   directly for that reason — a plain `pip install tracking-cellmot` leaves them
+#   at the image versions.
+
+bidict==0.23.1
+blosc2==4.11.0
+dask==2026.7.1
+donfig==0.8.1.post1
+geff==1.3.0.1.2
+geff-spec==1.2.0
+ilpy==0.6.0
+imagecodecs==2026.3.6
+numcodecs==0.15.1
+polars==1.43.2
+polars-runtime-32==1.43.2
+pyscipopt==6.2.1
+rich==15.0.0
+rustworkx==0.18.1
+scikit-image==0.26.0
+sqlalchemy==2.0.52
+tqdm==4.70.0
+typing-extensions==4.16.0
+zarr==3.3.0

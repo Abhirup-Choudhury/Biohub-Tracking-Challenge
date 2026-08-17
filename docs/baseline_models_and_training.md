@@ -1,7 +1,7 @@
 # Baseline Models, Dataset Classes & Training Recipe
 
-What the organizers actually ship as a working baseline in
-`kaggle-cell-tracking-competition/`: two model architectures, the model that
+What the organizers actually ship as a working baseline, as it lives in your
+working copy `kaggle_offline/repo/`: two model architectures, the model that
 glues them together, the data pipeline, the loss design, the training loop, and
 the inference/post-processing path.
 

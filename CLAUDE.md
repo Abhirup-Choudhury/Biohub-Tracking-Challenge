@@ -10,47 +10,53 @@ See `competition_details.md` for the rules and submission format.
 
 This is *not* a single application. It is three things with **different ownership**:
 
-1. `kaggle-cell-tracking-competition/` — the organizers' baseline module, a **git
-   clone of `royerlab/kaggle-cell-tracking-competition`**. Kept **pristine and
-   unmodified** — never edit files here. It supplies `tracking_cellmot`'s
-   source for the wheel build and `.venv`'s editable install, and gets
-   `git pull`ed when upstream changes.
-2. `kaggle_offline/repo/scripts/` — **your own code.** Seeded once from the
-   module above but now diverges freely (e.g. `dataspec.py` here has
-   env-driven paths the upstream copy doesn't). Nothing regenerates or
-   overwrites this directory — edit it directly, or fold pieces of it into
-   notebooks as you go.
+1. `kaggle_offline/repo/` — **your own code, and the only thing installed from.**
+   It is a self-contained, installable package:
+   - `src/tracking_cellmot/` — the library. `.venv` editable-installs from here
+     and `scripts/build_kaggle_bundle.sh` builds the bundled wheel from the
+     same source, so local runs and Kaggle runs execute identical code.
+   - `pyproject.toml` — `tracking-cellmot` metadata (hatchling, src layout).
+   - `scripts/` — the runnable pipeline (train/predict/evaluate, `dataspec.py`).
+
+   Seeded once from the upstream clone but diverges freely (e.g. `dataspec.py`
+   has env-driven paths the upstream copy doesn't). Nothing regenerates or
+   overwrites this directory — edit it directly.
+2. `kaggle-cell-tracking-competition/` — a **git clone of
+   `royerlab/kaggle-cell-tracking-competition`**, kept **pristine and
+   unmodified**. Never edit files here. **Nothing installs from it** — it is a
+   read-only upstream reference you `git pull` and diff against, plus the only
+   copy of `tests/`.
 3. `kaggle_offline/wheels/` + `requirements.txt` — build outputs, regenerated
    by `scripts/build_kaggle_bundle.sh`. Disposable; never edit by hand.
-4. `docs/`, `SETUP.md`, `scripts/` (this workspace's own) — analysis and tooling.
+4. `docs/`, `README.md`, `scripts/` (this workspace's own) — analysis and tooling.
 
-## Critical: do not delete `kaggle-cell-tracking-competition/`
+## Critical: do not edit the upstream clone; sync from it deliberately
 
-- `.venv` editable-installs from it; `tracking_cellmot` resolves to
-  `kaggle-cell-tracking-competition/src/tracking_cellmot/`.
-- `scripts/build_kaggle_bundle.sh` **reads** `src/` from it to build the
-  `tracking_cellmot` wheel — it never writes into this clone.
-- It tracks upstream, where **the scoring metric is actively being patched**
-  (HEAD is a `metrics-fix` merge). `git pull` there when the leaderboard and
-  local scores disagree — that pull is always safe since nothing local is
-  ever committed on top of it.
+`kaggle-cell-tracking-competition/` must stay identical to origin so `git pull`
+never conflicts. It tracks upstream, where **the scoring metric is actively
+being patched** (HEAD is a `metrics-fix` merge). `git pull` there when the
+leaderboard and local scores disagree, then fold changes into your copy by hand:
 
-## Critical: do not edit `kaggle-cell-tracking-competition/scripts/`
+```bash
+git -C kaggle-cell-tracking-competition pull
+diff -ru kaggle-cell-tracking-competition/src/tracking_cellmot \
+         kaggle_offline/repo/src/tracking_cellmot
+diff -ru kaggle-cell-tracking-competition/scripts kaggle_offline/repo/scripts
+```
 
-If you want to change path resolution, training logic, or anything else that
-started life as a baseline script, edit the copy in
-`kaggle_offline/repo/scripts/` instead. That's the live, actively-developed
-copy; the one inside the upstream clone must stay identical to origin so
-`git pull` there never conflicts.
+Deleting the clone no longer breaks imports — it costs you the diff base and
+`tests/`, so keep it. Any change to path resolution, training logic, or a
+metric goes in `kaggle_offline/repo/`, never in the clone.
 
 ## Commands
 
 ```bash
 # Local env (already set up; recreate with)
 uv venv --python 3.12
-uv pip install --python .venv -e ./kaggle-cell-tracking-competition
+uv pip install --python .venv -e ./kaggle_offline/repo
 
-# Tests — run from the pristine module (its own tests/, untouched)
+# Tests — the clone holds the only tests/, but they import the venv's
+# tracking_cellmot, i.e. YOUR kaggle_offline/repo/src copy
 cd kaggle-cell-tracking-competition && ../.venv/bin/python -m pytest -q -m "not slow"
 
 # Single test / single file
@@ -68,8 +74,9 @@ uv run --python ../../../.venv python evaluate.py --pred-dir predictions/$USER/b
 python geffs_to_csv.py --in-dir "$GEFFS" --csv submission.csv
 python csv_to_geffs.py --csv submission.csv --out-dir out_geffs
 
-# Rebuild the Kaggle bundle — only touches wheels/ + requirements.txt,
-# never kaggle_offline/repo/ (needs internet + git)
+# Rebuild the Kaggle bundle — writes wheels/ + requirements.txt only; reads
+# kaggle_offline/repo/{src,pyproject.toml} and never writes there
+# (needs internet + git)
 bash scripts/build_kaggle_bundle.sh
 PY_VERSION=3.12 PY_TAG=312 bash scripts/build_kaggle_bundle.sh   # retarget Python
 
@@ -119,9 +126,10 @@ for d in sample_pairs_train/*.zarr; do echo "$(find $d -type f | wc -l) $d"; don
 
 ### Layers
 
-`tracking_cellmot` (the installed wheel) is I/O + metrics + model classes only.
-The runnable pipeline lives in `kaggle-cell-tracking-competition/scripts/`, which
-**hatchling does not package** (it builds `src/` only). Scripts import each other
+`tracking_cellmot` (the installed package, `kaggle_offline/repo/src/`) is I/O +
+metrics + model classes only. The runnable pipeline lives beside it in
+`kaggle_offline/repo/scripts/`, which **hatchling does not package** (the wheel
+target is `src/tracking_cellmot` only). Scripts import each other
 via `sys.path`, so run them from the repo root or append `scripts/` to `sys.path`.
 
 ### The baseline model (`scripts/train_unet_transformer.py`)
@@ -184,6 +192,14 @@ package directory is read-only.
 Vars: `CELLMOT_DATA_DIR`, `CELLMOT_OUTPUT_DIR`,
 `CELLMOT_{PREDICTIONS,RESULTS,WEIGHTS}_DIR`, `CELLMOT_COMPETITION_SLUG`,
 `KAGGLE_INPUT_DIR`, `KAGGLE_WORKING_DIR` (the last two let you simulate Kaggle locally).
+Separately, `CELLMOT_BUNDLE_DIR` tells `kaggle_offline/kaggle_setup.py` where the
+bundle is. All are read at **import time**, so set them before importing `dataspec`.
+
+On Kaggle, set these explicitly rather than relying on discovery: a Dataset mounts
+at `/kaggle/input/<slug>` in some notebook versions and
+`/kaggle/input/datasets/<owner>/<slug>` in others. `find_bundle()` deliberately does
+not glob — it tries `root=` → `$CELLMOT_BUNDLE_DIR` → its own directory, then raises
+listing what it tried.
 
 ## Kaggle offline bundle
 
@@ -197,17 +213,71 @@ The bundled `tracking_cellmot` wheel is rebuilt with its `git+` direct reference
 rewritten to a plain name and `torch>=2.9.1` relaxed to `torch` — a `git+` URL
 can never resolve under `--no-index`.
 
-Wheels are tagged **cp311** (22 of 75). Before rebuilding or trusting the bundle,
-run `scripts/probe_kaggle_env.py` in a Kaggle cell to confirm the Python version
-and get a constraints block; saving that as `kaggle-constraints.txt` makes the
-build script pin to versions already in the image instead of upgrading them.
+### The runtime is measured, not assumed
 
-Note the local venv is **Python 3.12** while the bundle targets **3.11**, so
-resolved versions differ slightly (e.g. zarr 3.3.0 vs 3.1.6).
+`scripts/kaggle_probe_and_pin.py` was run in a real notebook; raw output is
+committed under `probe/`. It found **Python 3.12.13 / cp312**, glibc 2.35,
+Tesla T4, torch 2.10.0+cu128 — the bundle had been built for **cp311**, so its
+22 cp311 wheels would have been rejected outright by `pip --no-index`.
+
+Consequences, all now baked in:
+
+- `build_kaggle_bundle.sh` defaults to `PY_VERSION=3.12 / PY_TAG=312`.
+- `kaggle-constraints.txt` (repo root) is the measured post-install freeze, so
+  the resolve pins to image versions instead of upgrading them. Local version
+  suffixes are stripped (`torch==2.10.0+cu128` → `2.10.0`) — `+cu128` exists
+  only on the PyTorch index and can never resolve on PyPI.
+- `kaggle_offline/pins.txt` lists the **19** packages Kaggle actually lacks.
+  Step 3/5 downloads exactly those with `--no-deps` (the manifest is already the
+  complete delta; resolving deps just re-downloads what Kaggle ships). Bundle
+  went 75 wheels / 318 MB → **21 wheels / 134 MB**.
+- Only one upgrade is forced: `polars` 1.35.2 → 1.43.2, because `tracksdata`
+  requires `polars>=1.36`. Pinning `numpy==2.0.2`, `scipy==1.16.3`,
+  `numba==0.60.0`, `llvmlite==0.43.0`, `pyarrow==24.0.0`, `pillow==11.3.0` to
+  image versions is satisfiable and all functional checks pass under it.
+- A few wheels are `cp311-abi3`/`cp310-abi3` (`imagecodecs`, `blosc2`,
+  `rustworkx`, `polars-runtime-32`). Correct — stable ABI is forward-compatible,
+  and these are the exact filenames pip fetched on Kaggle.
+
+Re-run the probe whenever Kaggle bumps its image. Two probes exist, both run in
+a Kaggle cell:
+
+- `scripts/probe_kaggle_env.py` — stdlib-only, works with Internet off. Prints
+  the Python version, wheel tags, and a constraints block.
+- `scripts/kaggle_probe_and_pin.py` — the thorough one, needs **Internet on**.
+  Freezes the stock image, does a dual dry-run resolve (unconstrained vs. with
+  `torch`/`numpy`/`scipy`/… pinned to image versions) to show exactly which
+  upgrades are being forced, really installs, then import- and functionally
+  smoke-tests the result (ilpy LP solve, zarr 3 API, numba JIT, torch CUDA
+  matmul, …). Emits `kaggle-constraints.txt` (full freeze),
+  `kaggle-bundle-pins.txt` (only what Kaggle lacks — the true `wheels/`
+  manifest), `kaggle-wheel-urls.txt`, and a compressed JSON blob.
+  `--no-install` runs its read-only phases locally.
+
+Saving the emitted `kaggle-constraints.txt` at the repo root makes the build
+script pin to versions already in the image instead of upgrading them — the
+`CONSTRAINTS` hook in `build_kaggle_bundle.sh` picks it up automatically;
+`kaggle-bundle-pins.txt` becomes `kaggle_offline/pins.txt`.
+
+Local venv (3.12.3) and Kaggle (3.12.13) now agree on the minor version, so
+resolved versions largely match. They are not identical: the constraints file
+holds Kaggle to its older image versions (e.g. numpy 2.0.2 / numba 0.60.0 there
+vs. 2.5.2 / 0.67.0 locally), which is deliberate.
+
+Gotcha: `uv` splits its `--constraints` value on whitespace and this project's
+path contains a space, so the build script hands `uv` a copy in `$WORK` rather
+than the path under `$ROOT`.
+
+## GPU
+
+Working. `torch.cuda.is_available()` is `True` on the GTX 1650 (driver
+580.173.02, matches `torch 2.13.0+cu130`). Training and inference can run on
+GPU — no CPU fallback needed. Note the 4 GB VRAM is tight for the baseline's
+default `batch_size=16`; lower it if you hit OOM.
 
 ## Reference docs in this repo
 
-- `SETUP.md` — both environments, GPU/driver notes, data location.
+- `README.md` — environment setup steps, pointwise.
 - `docs/tracking_cellmot_api.md` — full API surface of the module.
 - `docs/baseline_models_and_training.md` — models, dataset classes, losses,
   hyperparameters (including where `train()` defaults and CLI defaults disagree),

@@ -1,0 +1,14 @@
+# Exact artifacts pip resolved, so the local mirror can fetch the same
+# files instead of re-resolving.
+bidict-0.23.1-py3-none-any.whl	https://files.pythonhosted.org/packages/99/37/e8730c3587a65eb5645d4aba2d27aae48e8003614d6aaf15dda67f702f1f/bidict-0.23.1-py3-none-any.whl
+donfig-0.8.1.post1-py3-none-any.whl	https://files.pythonhosted.org/packages/0c/d5/c5db1ea3394c6e1732fb3286b3bd878b59507a8f77d32a2cebda7d7b7cd4/donfig-0.8.1.post1-py3-none-any.whl
+geff-1.3.0.1.2-py3-none-any.whl	https://files.pythonhosted.org/packages/7a/7e/deecc35f07eea56c39809cb67304c65352728fe228ce73ac3b8dc63d36f0/geff-1.3.0.1.2-py3-none-any.whl
+geff_spec-1.2.0-py3-none-any.whl	https://files.pythonhosted.org/packages/7c/5a/60db48c81c6d15dd91c87ca6d2281bfd1119b41f0f057c0542222dbd94a8/geff_spec-1.2.0-py3-none-any.whl
+ilpy-0.6.0-py3-none-any.whl	https://files.pythonhosted.org/packages/f7/ee/35336611cb18c7c45994f9fb2d37645bfa2306bec4916b29a5f10ab6156c/ilpy-0.6.0-py3-none-any.whl
+imagecodecs-2026.3.6-cp311-abi3-manylinux_2_28_x86_64.whl	https://files.pythonhosted.org/packages/8f/29/93ea9cbab7f57b4e60480c51fc51d8e138e399d11797c981d5f6e79f9832/imagecodecs-2026.3.6-cp311-abi3-manylinux_2_28_x86_64.whl
+numcodecs-0.15.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl	https://files.pythonhosted.org/packages/28/7d/7527d9180bc76011d6163c848c9cf02cd28a623c2c66cf543e1e86de7c5e/numcodecs-0.15.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+polars-1.43.2-py3-none-any.whl	https://files.pythonhosted.org/packages/2b/fe/0888040a24e4504098b85d8ad486b14cb01cf6b030bbe479dfc2dcffc2ac/polars-1.43.2-py3-none-any.whl
+polars_runtime_32-1.43.2-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl	https://files.pythonhosted.org/packages/62/60/64deacb3abc70c52e2d88a808a052d1621c86a48fe9194f2c065579ab1cd/polars_runtime_32-1.43.2-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+pyscipopt-6.2.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl	https://files.pythonhosted.org/packages/7e/5b/3ce96f3ed012d3f17556748b27d49ba42b3662283ecb02ae45c70ed19de1/pyscipopt-6.2.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+rustworkx-0.18.1-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl	https://files.pythonhosted.org/packages/a2/ec/80ffcc38ffd28798a31563485a7c35d7d7ccebad83d388717442731e7477/rustworkx-0.18.1-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+zarr-3.3.0-py3-none-any.whl	https://files.pythonhosted.org/packages/6d/c6/6b726ddf4c3ac5a123f285c3650fa8268902c28ea541a0282867f1336e65/zarr-3.3.0-py3-none-any.whl

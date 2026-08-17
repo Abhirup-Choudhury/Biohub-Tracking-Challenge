@@ -1,7 +1,10 @@
 # `tracking_cellmot` — API Reference
 
-The competition organizers ship a Python package, **`tracking-cellmot`**, in
-`kaggle-cell-tracking-competition/`. It provides dataset I/O, the official
+The competition organizers ship a Python package, **`tracking-cellmot`**. The
+working copy lives in `kaggle_offline/repo/` (the upstream clone
+`kaggle-cell-tracking-competition/` keeps the pristine original for reference),
+and it is what `.venv` and the Kaggle wheel both install. It provides dataset
+I/O, the official
 scoring metric, image helpers, two model architectures, and a set of runnable
 scripts (train / predict / evaluate / submission conversion).
 
@@ -13,7 +16,7 @@ covers the models, dataset classes and training recipe in detail.
 ## 1. Package layout
 
 ```
-kaggle-cell-tracking-competition/
+kaggle_offline/repo/
 ├── pyproject.toml                      # package "tracking-cellmot", py>=3.11,<3.14
 ├── src/tracking_cellmot/
 │   ├── io.py                           # dataset loading / saving (.zarr + .geff)

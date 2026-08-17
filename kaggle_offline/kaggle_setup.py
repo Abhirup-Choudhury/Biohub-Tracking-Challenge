@@ -16,46 +16,66 @@ would add several GB.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-#: Directories searched for the bundle when ``root`` is not given explicitly.
-_SEARCH_ROOTS = (Path("/kaggle/input"), Path(__file__).resolve().parent)
+#: Environment variable holding the bundle directory. Set this in the notebook —
+#: ``os.environ["CELLMOT_BUNDLE_DIR"] = "/kaggle/input/.../cellmot-offline-env"`` —
+#: so every part of the bundle agrees on one path without guessing.
+BUNDLE_ENV_VAR = "CELLMOT_BUNDLE_DIR"
 
 
 def find_bundle(root: str | Path | None = None) -> Path:
-    """Locate the directory containing ``wheels/`` and ``repo/``.
+    """Resolve the directory containing ``wheels/`` and ``repo/``.
+
+    Resolution order, with no filesystem searching — Kaggle mounts a Dataset at
+    ``/kaggle/input/<slug>`` in some notebook versions and at
+    ``/kaggle/input/datasets/<owner>/<slug>`` in others, and guessing between them
+    fails silently in confusing ways. Be explicit instead:
+
+    1. the *root* argument,
+    2. ``$CELLMOT_BUNDLE_DIR``,
+    3. this file's own directory — ``kaggle_setup.py`` ships at the bundle root, so
+       once it is importable its location *is* the bundle.
 
     Parameters
     ----------
     root : str or Path, optional
-        Explicit bundle directory. When omitted, ``/kaggle/input/*`` and this
-        file's own directory are searched.
+        Explicit bundle directory. Overrides the environment variable.
 
     Raises
     ------
     FileNotFoundError
-        If no directory containing a ``wheels/`` subdirectory is found.
+        If the resolved directory has no ``wheels/`` subdirectory.
     """
+    candidates: list[tuple[str, Path]] = []
     if root is not None:
-        root = Path(root).resolve()
-        if not (root / "wheels").is_dir():
-            raise FileNotFoundError(f"No wheels/ directory under {root}")
-        return root
+        candidates.append(("root argument", Path(root)))
+    env = os.environ.get(BUNDLE_ENV_VAR)
+    if env:
+        candidates.append((f"${BUNDLE_ENV_VAR}", Path(env)))
+    candidates.append(("kaggle_setup.py's own directory", Path(__file__).resolve().parent))
 
-    for base in _SEARCH_ROOTS:
-        if not base.is_dir():
-            continue
-        if (base / "wheels").is_dir():
-            return base
-        for child in sorted(base.iterdir()):
-            if child.is_dir() and (child / "wheels").is_dir():
-                return child
+    for origin, path in candidates:
+        path = path.expanduser().resolve()
+        if (path / "wheels").is_dir():
+            return path
+        tried = f"{path} (from {origin})"
+        if origin != "kaggle_setup.py's own directory":
+            raise FileNotFoundError(
+                f"No wheels/ directory under {tried}.\n"
+                "Point it at the folder that directly contains wheels/, repo/ and "
+                "kaggle_setup.py — check the Kaggle file browser for the exact path."
+            )
 
+    checked = "\n  ".join(f"{p} (from {o})" for o, p in candidates)
     raise FileNotFoundError(
-        "Could not find the wheel bundle. Attach the dataset and pass its path, "
-        "e.g. install(root='/kaggle/input/cellmot-offline')."
+        "Could not locate the bundle. Checked:\n  " + checked + "\n"
+        f"Set {BUNDLE_ENV_VAR} to the directory containing wheels/, e.g.\n"
+        f'  os.environ["{BUNDLE_ENV_VAR}"] = '
+        '"/kaggle/input/datasets/<you>/cellmot-offline-env"'
     )
 
 
@@ -84,10 +104,38 @@ def install(
     bundle = find_bundle(root)
     wheels = bundle / "wheels"
 
+    # Publish the resolved path so anything else in the bundle (or a later cell that
+    # re-imports this module) resolves to the same place instead of re-deciding.
+    os.environ[BUNDLE_ENV_VAR] = str(bundle)
+
     base = [sys.executable, "-m", "pip", "install", "--no-index", f"--find-links={wheels}"]
     if quiet:
         base.append("-q")
 
+    # Step 1: force the exact versions the probe validated.
+    #
+    # This is not redundant with the resolve below. pip will not upgrade a package whose
+    # installed version already satisfies the requirement, and most of this tree is
+    # loosely specified — tracksdata asks for `scikit-image>=0.24.0`, `sqlalchemy>=2`,
+    # and plain `dask`/`rich`/`tqdm`/`typing-extensions`/`blosc2` with no bound at all.
+    # Kaggle's older copies satisfy every one of those, so resolving `tracking-cellmot`
+    # alone silently leaves the image versions in place and you run a combination that
+    # was never tested. Only `polars>=1.36.0` is tight enough to force its own upgrade.
+    #
+    # --no-deps because pins.txt is already the complete delta measured against this
+    # image; everything else it needs is either in the image or elsewhere in this file.
+    pins = bundle / "pins.txt"
+    if pins.is_file():
+        print(f"Pinning bundled versions from {pins.name} ...", flush=True)
+        pinned = subprocess.run([*base, "--no-deps", "-r", str(pins)])
+        if pinned.returncode != 0:
+            print(
+                "  Pinning failed — continuing with the plain resolve. Expect the "
+                "bundle-audit step to report packages left at their image versions.",
+                flush=True,
+            )
+
+    # Step 2: resolve tracking-cellmot so anything still missing gets pulled in.
     print(f"Installing from {wheels} ...", flush=True)
     result = subprocess.run([*base, "tracking-cellmot"])
 
