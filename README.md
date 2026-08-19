@@ -78,7 +78,13 @@ bash scripts/build_kaggle_bundle.sh
 ```
 
 Regenerates `requirements.txt` + `kaggle_offline/wheels/` only —
-`kaggle_offline/repo/` (your package source and scripts) is only read.
+`kaggle_offline/repo/` (your package source and scripts) is only read. Two
+files at the repo root are *inputs*, not outputs, and both are measured by
+`scripts/kaggle_probe_and_pin.py` on a real Kaggle notebook, not hand-edited:
+`kaggle-constraints.txt` (if present) pins the resolve to versions already in
+the Kaggle image instead of upgrading them, and `kaggle_offline/pins.txt`
+lists exactly which packages Kaggle lacks — without it the build falls back
+to bundling everything.
 
 ## Ownership rules
 
