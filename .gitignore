@@ -24,3 +24,6 @@ __pycache__/
 predictions/
 results/
 weights/
+
+# Standalone 3D HTML written by notebooks/explore_sample.ipynb (pop3d)
+notebooks/_3d/

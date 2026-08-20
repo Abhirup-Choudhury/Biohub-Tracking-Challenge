@@ -28,7 +28,9 @@ This is *not* a single application. It is three things with **different ownershi
    copy of `tests/`.
 3. `kaggle_offline/wheels/` + `requirements.txt` — build outputs, regenerated
    by `scripts/build_kaggle_bundle.sh`. Disposable; never edit by hand.
-4. `docs/`, `README.md`, `scripts/` (this workspace's own) — analysis and tooling.
+4. `docs/`, `README.md`, `scripts/`, `notebooks/` (this workspace's own) — analysis
+   and tooling. `notebooks/explore_sample.ipynb` is the data viewer,
+   `notebooks/kaggle_smoke_test.ipynb` the offline-bundle install check.
 
 ## Critical: do not edit the upstream clone; sync from it deliberately
 
@@ -82,6 +84,9 @@ PY_VERSION=3.12 PY_TAG=312 bash scripts/build_kaggle_bundle.sh   # retarget Pyth
 
 # Show resolved paths (your dataspec.py, not upstream's)
 python kaggle_offline/repo/scripts/dataspec.py
+
+# Data viewer — open in VS Code, kernel "Biohub CellMot (.venv)", see Visualisation below
+notebooks/explore_sample.ipynb
 ```
 
 Lint config is `ruff` (line-length 120, numpy docstrings) but ruff is **not
@@ -108,7 +113,59 @@ distances are wrong. Folder names are `{embryo_id}_{fov}`; train/test are
 embryo-disjoint.
 
 **Ground truth is sparse** — only some cells are annotated. This single fact
-drives most of the design below.
+drives most of the design below. Measured, so the scale is concrete: local data is
+26 samples (52 files), all embryo `44b6`, totalling **6689 nodes / 6556 edges / 6
+divisions**. In `44b6_0113de3b` that is **52 annotated nodes against ~25,755 cells
+actually present** (the GEFF metadata field `estimated_number_of_nodes`) — 0.20%,
+about **one annotated cell per frame**. Treat any per-sample recall number as a
+smoke test, not a score.
+
+### Reading the ground-truth graph
+
+`ds.tracks` is a `tracksdata.IndexedRXGraph`. Both accessors return **polars
+DataFrames** and are keyword-only (`node_attrs(*, attr_keys=None, unpack=False)`):
+
+```python
+g.node_attr_keys()   # ['t', 'x', 'y', 'z']   <- stored attrs
+g.edge_attr_keys()   # []                      <- GT carries NO edge attrs
+g.node_attrs()       # (N, 5)  t, node_id, x, y, z      all i64
+g.edge_attrs()       # (E, 3)  edge_id, source_id, target_id
+```
+
+Three traps:
+
+- **`node_id` is injected, not an attr.** It is absent from `node_attr_keys()` but
+  present in the frame. Passing `attr_keys=["t","z","y","x"]` silently drops it —
+  ask for it explicitly.
+- **`node_id` is not a row index.** Values look like `11000000075`, encoded as
+  `t*1e9 + cell_id`, so edges→coords is a *join* on `node_id`, never positional
+  indexing.
+- **Coordinates are integer voxel indices, not µm.** Multiply by `ds.scale`.
+
+### Anisotropy is in the sampling, not the extent
+
+The field of view is a physical **cube**: `64 × 1.625 = 104 µm` in z and
+`256 × 0.40625 = 104 µm` in x/y. Only the sampling density differs — **z is 4×
+coarser**. `open_dataset` does not resample; it reports `scale` and hands back raw
+voxels. So every isotropic-kernel operation is silently wrong:
+`gaussian_filter(vol, sigma=2)` means 0.8 µm in xy but 3.2 µm in z, and the same
+applies to `blob_dog`, `peak_local_max(min_distance=…)`, and friends. Either pass
+per-axis sigma in voxels (`sigma_um / scale`, cheap and lossless) or resample first
+with `img_proc.resample_image_to_isotropic` (hard-requires CUDA).
+
+### What the images actually look like
+
+Not out of focus — **low-contrast and densely packed**. Around a GT centroid,
+intensity falls 862 → 489 over 0–5 µm and is already rising again by 8 µm as the
+neighbouring nucleus starts. Frame stats are `p50 155 / p99 1283 / p99.9 1913 /
+max 2950`: nuclei are ~4–5 µm across at only ~3× peak-to-background, and never
+reach background before the next cell begins. The 4× z-stretch makes this read as
+"smudged" in a naive view.
+
+Signal is **not** spread through the volume — the bright voxels form a diagonal
+slab cutting across the box, consistent across thresholds (q=0.99 / 0.995 / 0.999
+→ 42k / 21k / 4k voxels). A global threshold therefore spends most of its budget
+on empty space.
 
 **Incomplete `.zarr` stores fail silently.** Zarr returns the fill value for a
 missing chunk instead of raising, and `list_datasets()` only checks that both
@@ -274,6 +331,43 @@ Working. `torch.cuda.is_available()` is `True` on the GTX 1650 (driver
 580.173.02, matches `torch 2.13.0+cu130`). Training and inference can run on
 GPU — no CPU fallback needed. Note the 4 GB VRAM is tight for the baseline's
 default `batch_size=16`; lower it if you hit OOM.
+
+## Visualisation
+
+`notebooks/explore_sample.ipynb` is the data viewer — 2D slices with `t`/`z`
+sliders, a time montage, orthogonal MIPs, 3D single frames, an optional
+prediction-vs-GT comparison, and a sanity table over every sample (including the
+102-file completeness check). Change `SAMPLE` in §1; nothing else is dataset-specific.
+It reads **one frame at a time** from zarr via `open_dataset(..., load_image=False)`
+plus `zarr.open(ds.zarr_path)["0"]`, so the full `(100,64,256,256)` stack is never
+materialised. Committed with outputs cleared — an executed plotly volume alone is
+~3 MB.
+
+The viz stack is **not** in `pyproject.toml`; it was installed straight into the venv,
+which is deliberate — `kaggle_offline/` builds from `pins.txt` + `kaggle-constraints.txt`
+and never from `.venv`, so this cannot leak into the bundle:
+
+```bash
+uv pip install --python .venv matplotlib ipywidgets ipykernel plotly nbconvert
+.venv/bin/python -m ipykernel install --user --name biohub-cellmot \
+  --display-name "Biohub CellMot (.venv)"
+```
+
+The kernelspec lands under `~/snap/code/<ver>/.local/share/jupyter/kernels/` because
+VS Code is a snap — that is correct, not a mistake, since the snap is what has to find it.
+
+**VS Code's notebook renderer has no WebGL**, so plotly `Volume`/`Scatter3d` shown
+inline fail with *"webgl not supported"*. Hence two escape hatches in §3:
+`pop3d(fig, name)` writes standalone HTML (`include_plotlyjs="inline"`, ~7.7 MB, into
+the gitignored `notebooks/_3d/`) and opens it in real Chrome, always printing the
+`file://` URI in case a confined kernel cannot launch a browser; and
+`show_frame_3d_mpl()` renders a matplotlib 3D scatter to PNG, which needs no WebGL and
+displays inline. Note `pop3d` genuinely launches Chrome, which **hangs headless
+`nbconvert` runs** — trim §3 or expect to kill the run.
+
+Verifying the notebook end to end is slow (~10 min, dominated by §5 opening every
+`.geff`). `--ExecutePreprocessor.kernel_name=biohub-cellmot` is required, and the run
+must start from the repo root so §0's walk-up finds `kaggle_offline/`.
 
 ## Reference docs in this repo
 
