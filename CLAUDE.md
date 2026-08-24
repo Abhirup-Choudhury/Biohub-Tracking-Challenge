@@ -30,7 +30,9 @@ This is *not* a single application. It is three things with **different ownershi
    by `scripts/build_kaggle_bundle.sh`. Disposable; never edit by hand.
 4. `docs/`, `README.md`, `scripts/`, `notebooks/` (this workspace's own) — analysis
    and tooling. `notebooks/explore_sample.ipynb` is the data viewer,
-   `notebooks/kaggle_smoke_test.ipynb` the offline-bundle install check.
+   `notebooks/kaggle_smoke_test.ipynb` the offline-bundle install check, and
+   `notebooks/baseline_v1_classical.ipynb` the classical (training-free) pipeline
+   plus its experiment grid — see below.
 
 ## Critical: do not edit the upstream clone; sync from it deliberately
 
@@ -220,9 +222,33 @@ is learned only through the detection loss.
 
 ### Metric (`tracking_cellmot.metrics`, `division_metrics`)
 
+```
+score = adjusted_edge_jaccard + 0.1 · division_jaccard
+```
+
 Nodes match by optimal bipartite assignment on scaled centroid distance
 (`max_distance=7.0` µm). Sanitisation happens before counting: duplicate edges
 deduped, non-consecutive edges dropped, merges collapsed, out-degree capped at 2.
+
+**Edge Jaccard `TP/(TP+FP+FN)`.** An edge `u→v` is a TP when both endpoints match
+GT nodes joined by a GT edge. It is an FP *only* when it contradicts an annotated
+GT edge — `v` matches a GT node with a different GT parent, or `u` matches one with
+a different GT child. **Every other predicted edge is ignored**, so edges in
+unannotated regions are free. The corollary that matters: one mis-link costs
+*both* an FN (the GT edge goes unmatched) and an FP, so linking precision at
+GT-matched nodes is worth double.
+
+**Adjusted:** `J · (1 − 0.1·(T_pred − T_true)/T_true)`, clamped at 0, with `T_true`
+= the GEFF `estimated_number_of_nodes`. Under-predicting earns a small *bonus*, so
+the multiplier only spans ~0.9–1.1 in practice — measured at 0.9–4.1% on real runs.
+It is a tie-breaker, not a driver.
+
+**Division Jaccard** matches predicted forks to GT divisions in a local
+grandparent→parent→children→grandchildren window (a fork one frame early or late
+still counts). Forks in unannotated regions are ignored, but a fork **is** an FP
+once it lands on an annotated node or fails the local topology. Division counts are
+**pooled globally** across videos, unlike the edge term, so one video full of
+spurious forks poisons the whole term.
 
 Three traps:
 
@@ -231,10 +257,88 @@ Three traps:
 2. **Two different "scores" exist.** `evaluate_datasets().score` is a plain
    micro-average. The leaderboard-equivalent number is `summarise(rows)["score"]`
    — it applies the over-detection penalty and weight-averages per sample.
-3. **Over-predicting nodes is penalised** via `total_node_ratio`, so flooding
-   the volume with detections hurts even when edge Jaccard looks fine.
+3. **`adj_edge_jaccard` is weight-averaged by `TP+FP+FN` per sample**, so a few
+   well-annotated videos dominate the run (locally one sample carried 67% of the
+   weight). Effective sample size is smaller than the sample count.
 
 Scores can legitimately exceed 1.0. `metrics.md` has the long-form definition.
+
+### Where the score currently stands (measured, 2026-08-24)
+
+`notebooks/baseline_v1_classical.ipynb` — classical DoG + Hungarian, no training.
+**0.834 on the leaderboard**, from `bank_15_25`
+(`dog_scales_um=((1.5,4.0),(2.5,6.0))`, `downsample=(1,2,2)`), which scored 0.7607
+on a 24-sample Kaggle train subset (up from `multiscale`'s 0.795 LB / 0.7549 train,
+`dog_scales_um=((1.2,3.5),(2.0,5.0))`). A 26-sample local run of the single-scale
+default scores 0.7320.
+
+The detection-config sweep is now considered **exhausted** — the notebook's
+`EXPERIMENTS` grid holds only a handful of combinations of already-confirmed wins
+(tighter `max_link_um`, cheaper `downsample`, pushing the DoG scale pair further),
+not another parameter search. Sixteen prior experiments moved the score +0.028
+total and the top five sit within 0.015 of each other, plausibly within noise at
+n=24. Further gains are expected from algorithm changes (linking, divisions), not
+more detection tuning — see below.
+
+The pipeline is **linking-limited, not detection-limited** — both remaining levers
+are in the linker:
+
+- **Edge ceiling.** Feeding the current detections to a *perfect* linker would reach
+  edge Jaccard **0.926** vs **0.766** achieved. ~0.16 is reachable by linking alone,
+  only 0.074 needs better detection. (`linking_ceiling()`, notebook §14.)
+- **Divisions score 0/20** (`0 TP / 0 FP / 18 FN` on the 24-sample run) while **6/6**
+  GT divisions have parent *and* both daughters detected. Pure linking failure; the
+  term is worth 0.1 and returns 0. Because division TP/FP/FN are pooled **globally**
+  across ~24 videos for ~18 true divisions (well under one per video), the term
+  rewards precision, not coverage — emitting a handful of FP per video is enough to
+  erase it (the old `division_pass` heuristic scored 2 TP / 522 FP → 0.004). A fix
+  needs a geometric fork scorer (daughter separation, symmetry, opposition, parent-
+  midpoint distance — see "Division geometry" below) plus a hard per-video cap on
+  emitted forks (~1–2), not a looser radius.
+- **Recall is saturated** at 0.95–0.98 and now *anti*-correlates with score
+  (`corr = −0.797`): past saturation, extra detections split cells and steal the
+  bipartite node match, creating FP edges. Precision beats recall in this regime.
+- **The over-detection penalty is a rounding error, not a lever.** `adj_edge_jaccard`
+  differs from raw `edge_jaccard` by ≤2.4% even at `baseline`'s +24% node ratio, and
+  by 0.5% at `bank_15_25`'s +3.5%. Do not tune against `total_node_ratio`.
+- **`tau` is inert** (0.0005 edge-Jaccard spread); the DoG scale pair is the lever
+  (0.15 spread). `nms_radius_um` is the cleanest node-count control — but
+  `bank_15_25` shows σ can move the score at a *fixed* node count/recall
+  (σ_small 1.2→1.5 bought +0.010 edge-Jaccard against `ms_nms25` at matched node
+  count), i.e. it is a genuine localisation gain, not just a count effect.
+- **Division geometry:** real daughters sit 4.8–8.3 µm from the parent (median 6.0),
+  *farther* than ordinary inter-frame motion (~2–3 µm). The old nearest-unmatched-child
+  heuristic therefore selected noise and rejected daughters — `division_radius_um`
+  3.5 fires on 0% of real divisions, 5.0 on 17%. It is disabled by default.
+
+**Two important couplings**, both of which break one-factor-at-a-time sweeps:
+
+- σ in voxels is `σ_µm / effective_scale`, so coarsening `downsample` shrinks every
+  DoG kernel. At `(1,4,4)` the default `σ_small=1.2 µm` is 0.74 voxels — barely a
+  blur — so coarse-downsample experiments must carry rescaled σ. But rescaling isn't
+  automatically right either: on the 24-sample run, `ms_ds3_sig` (rescaled σ, ratio
+  −0.14) beat `ms_ds3` (default σ), reversing the earlier 3-sample result — the low
+  side of the detection curve is flat enough that under-detecting with rescaled σ is
+  safe, contrary to the original 3-sample finding.
+- `max_link_um` and division handling interact: a tight gate looks good only while
+  divisions score zero.
+
+Per-config results live in `results/baseline_v1/` (`comparison.csv` plus one
+per-sample CSV per experiment). Compare configs with **paired per-sample deltas**,
+not pooled aggregates — between-sample SD is ~0.17 against ~0.045 between configs,
+so pairing is worth roughly 18× in sample size. Note: leaderboard deltas do not
+track train deltas 1:1 — train moved +0.006 (0.7549→0.7607) between the last two
+submissions while LB moved +0.039 (0.795→0.834); with only 4 test videos the LB
+number carries substantial variance of its own, so treat it as a directional check,
+not a precise score.
+
+**Planned next step (design only, not yet implemented):** a motion-model linker
+(predict each cell's position from its prior displacement, link against the
+prediction instead of raw distance — cheapest fix for the ~0.16 linking ceiling)
+first, then the geometric division scorer with the per-video fork cap, then —
+if those justify it — an ILP linker over a time window (`LINKERS["ilp"]` is
+already stubbed in the notebook) that can price a division against competing
+explanations instead of committing greedily frame-by-frame.
 
 ### Path resolution (`kaggle_offline/repo/scripts/dataspec.py`)
 
@@ -324,6 +428,37 @@ vs. 2.5.2 / 0.67.0 locally), which is deliberate.
 Gotcha: `uv` splits its `--constraints` value on whitespace and this project's
 path contains a space, so the build script hands `uv` a copy in `$WORK` rather
 than the path under `$ROOT`.
+
+## The classical baseline notebook
+
+`notebooks/baseline_v1_classical.ipynb` is self-contained: cell 1 holds **every** path
+and run knob as a hardcoded variable (nothing globs or auto-detects; the values are
+exported to `CELLMOT_*` before `dataspec` is imported), cell 2 holds the `Config` and the
+`EXPERIMENTS` grid, and everything after that is function definitions.
+
+**`MODE` is the switch that matters.** Kaggle re-executes the whole notebook on submit and
+keeps the `submission.csv` *that* run writes, so the grid must not run then:
+
+- `MODE = "experiment"` — run the grid, score on train, submit whatever won. It prints the
+  exact `BEST_EXPERIMENT = '<name>'` line to paste back into cell 1.
+- `MODE = "submit"` — skip the grid, checks, calibration and figure; predict the test set
+  with `BEST_EXPERIMENT` alone. One pass, ~1 min on the 4 test zarrs.
+
+Other things worth knowing before editing it:
+
+- **Detection is cached across configs.** `run_sample` is split into `detect_sample`
+  (~90% of the cost) and `assemble_graph`; the grid groups experiments by
+  `detection_key(cfg)` over `DETECTION_FIELDS` and detects once per group. An `assert`
+  requires every `Config` field to be classified detection / assembly / run — **add a
+  field and you must classify it**, or the grid will silently reuse stale detections.
+- **Scoring is serial on purpose.** Threads give 0.97× (the metric is GIL-bound) and a
+  fork-based process pool deadlocks, because the parent holds a CUDA context by then.
+- `FRAME_BATCH` batches timepoints as the conv batch dimension (1.6× on detection); it is
+  a speed knob only and is *not* part of `detection_key`.
+- `EVAL_N` picks a seeded, **embryo-stratified** train subset. The real train set is 199
+  zarrs against 4 test zarrs, so scoring all of train is not viable.
+- The full data set is 199 train / 4 test; local `sample_pairs_train/` is 26 samples of
+  the single embryo `44b6`, so local rankings of close configs do not transfer.
 
 ## GPU
 
