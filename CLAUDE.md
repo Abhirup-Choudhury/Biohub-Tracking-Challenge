@@ -32,7 +32,9 @@ This is *not* a single application. It is three things with **different ownershi
    and tooling. `notebooks/explore_sample.ipynb` is the data viewer,
    `notebooks/kaggle_smoke_test.ipynb` the offline-bundle install check, and
    `notebooks/baseline_v1_classical.ipynb` the classical (training-free) pipeline
-   plus its experiment grid — see below.
+   plus its experiment grid, and `notebooks/baseline_v2_motion_ilp.ipynb` the same
+   detector with motion-aware linking, track post-processing and an ILP linker
+   — see below.
 
 ## Critical: do not edit the upstream clone; sync from it deliberately
 
@@ -332,13 +334,60 @@ submissions while LB moved +0.039 (0.795→0.834); with only 4 test videos the L
 number carries substantial variance of its own, so treat it as a directional check,
 not a precise score.
 
-**Planned next step (design only, not yet implemented):** a motion-model linker
-(predict each cell's position from its prior displacement, link against the
-prediction instead of raw distance — cheapest fix for the ~0.16 linking ceiling)
-first, then the geometric division scorer with the per-video fork cap, then —
-if those justify it — an ILP linker over a time window (`LINKERS["ilp"]` is
-already stubbed in the notebook) that can price a division against competing
-explanations instead of committing greedily frame-by-frame.
+### v2 — `notebooks/baseline_v2_motion_ilp.ipynb` (implemented, not yet submitted)
+
+All three planned next steps are built. v2 copies v1, leaves the **detector
+bit-identical** (asserted), and replaces everything downstream. Every new field is an
+`ASSEMBLY_FIELDS` knob, so the whole 12-config grid costs **one** detection pass per
+sample; `results/baseline_v2/`, `predictions/baseline_v2/` keep it separate from v1.
+
+Linkers are now **whole-sequence** (`linker(coords_per_frame, scale, cfg) -> (E,2)`),
+because velocity state and a video-wide division cap cannot be expressed one frame pair
+at a time. `check_pipeline()` grew from 3 checks to 10; check 4 asserts
+`linker="hungarian"` is still bit-identical to v1's per-pair loop.
+
+**The ILP** is a direct MILP through `scipy.optimize.milp` (HiGHS) — not
+`td.solvers.ILPSolver`, which cannot express a global division cardinality constraint.
+Its constraint matrix is **block-diagonal by frame pair**, so it costs ~3 s/sample
+against Hungarian's ~1 s, and `ilp_window` is a pure batching knob that provably cannot
+change the answer (asserted). Divisions use a two-pass scheme: solve uncapped, rank all
+forks video-wide, then **remove** every non-top-K fork variable and re-solve. Removing
+rather than banning matters — ban only the chosen ones and the re-solve buys a different
+fork at the same node.
+
+**Measured, 11 configs × 6 local samples** (single embryo `44b6`, so directional only):
+two-pass linking **+0.018** on its own, `v2_tp_gap2` **+0.032** (best), ILP at σ=4.0
+**+0.020**, ILP at σ=2.0 **−0.137**.
+
+Four findings worth carrying forward:
+
+- **`ilp_sigma_um` is the ILP's real knob and the curve is monotone** over the range
+  tested: σ = 2 → 3 → 4 gives −0.137 → −0.012 → **+0.020**, and it has not turned over.
+  Default is now 4.0; the grid brackets it with 3.0 and 6.0. The failure mode is
+  *under*-linking, not over-linking.
+- **Gap repair reverses sign in v2.** v1 measured it negative (0.715→0.700) and left it
+  off; on top of two-pass linking it is the single biggest win. Better links mean the
+  bridged track ends really are the same cell — the condition v1 said it was waiting for.
+- **Short-track pruning costs** (+0.014 vs plain twopass's +0.018): it removes real
+  fragments, not just noise. Off by default.
+- **Division geometry is measured, not guessed** — read off the 6 local GT divisions:
+  separation **8.75–14.65 µm** (median 11.04), parent→daughter 4.48–8.09, cos −0.98..−0.62,
+  symmetry **0.069**–0.997, against ordinary motion of 1.72 µm median / 4.08 p95. Two
+  traps: a 12 µm separation ceiling (the natural guess) rejects real divisions, and
+  symmetry is a *weak* discriminator — one real division has a daughter that barely moved
+  — so it is a degenerate-case gate only, never multiplied into the score. Daughter edges
+  also need their own `ilp_div_sigma_um` (6.0): at σ=3 they are worth −1.0 to −3.6 each,
+  so a flat bonus would never fire. The fork coefficient cancels the continuation weights
+  and re-adds them under the division sigma, which decouples the two parameters.
+
+**Divisions still score 0 locally** (`0 TP / 0 FP / 3 FN`). The cap held — no FP explosion,
+unlike v1's 2 TP / 522 FP — but the emitted forks missed the 3 annotated divisions in the
+subset. At ~0.2% annotation density that is near-uninformative; `fork_score_separation()`
+(§14) is the diagnostic that can settle it before tuning `ilp_div_bonus`.
+
+**Next:** run the grid on Kaggle at `EVAL_N=25`. Local rankings of close configs do not
+transfer (26 samples, one embryo), so the σ direction and the gap-repair sign flip are the
+findings to trust; the ordering among the top rows is not.
 
 ### Path resolution (`kaggle_offline/repo/scripts/dataspec.py`)
 
@@ -430,6 +479,10 @@ path contains a space, so the build script hands `uv` a copy in `$WORK` rather
 than the path under `$ROOT`.
 
 ## The classical baseline notebook
+
+Both notebooks share this structure; `baseline_v2_motion_ilp.ipynb` differs only in
+adding §6b (the ILP), the v2 post-processing in §7, seven more asserts in
+`check_pipeline()`, and `fork_score_separation()` in §14.
 
 `notebooks/baseline_v1_classical.ipynb` is self-contained: cell 1 holds **every** path
 and run knob as a hardcoded variable (nothing globs or auto-detects; the values are
