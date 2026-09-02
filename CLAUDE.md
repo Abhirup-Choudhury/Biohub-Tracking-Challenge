@@ -113,8 +113,17 @@ export CELLMOT_DATA_DIR="$PWD/sample_pairs_train"
 Each sample is `{name}.zarr` (image, `(T,Z,Y,X)` uint16, typically `(100,64,256,256)`)
 plus `{name}.geff` (ground-truth graph). Voxel scale is anisotropic:
 `z=1.625, y=x=0.40625 µm` — **always pass `scale=` to metric functions** or
-distances are wrong. Folder names are `{embryo_id}_{fov}`; train/test are
-embryo-disjoint.
+distances are wrong. Folder names are `{embryo_id}_{fov}`.
+
+**Train and test are NOT embryo-disjoint, and they overlap by sample.** The 4 test zarrs
+are `44b6_0113de3b`, `44b6_0b24845f`, `6bba_05b6850b`, `6bba_05db0fb1` (read off a
+submission run's log), and the first two are present in `sample_pairs_train/` **with
+ground truth**. Both embryos appear on both sides. That overlap is a free calibration set:
+`estimated_number_of_nodes` for those two videos is exactly the denominator the
+leaderboard's over-detection penalty uses, so the penalty a submission will receive on half
+the test set is computable before submitting — see `check_known_test_samples()` in
+`notebooks/baseline_v4_unet_ilp.ipynb`. It is two videos of one embryo, so it is a
+guard-rail, not a leaderboard predictor.
 
 **Ground truth is sparse** — only some cells are annotated. This single fact
 drives most of the design below. Measured, so the scale is concrete: local data is
@@ -300,9 +309,16 @@ are in the linker:
 - **Recall is saturated** at 0.95–0.98 and now *anti*-correlates with score
   (`corr = −0.797`): past saturation, extra detections split cells and steal the
   bipartite node match, creating FP edges. Precision beats recall in this regime.
-- **The over-detection penalty is a rounding error, not a lever.** `adj_edge_jaccard`
-  differs from raw `edge_jaccard` by ≤2.4% even at `baseline`'s +24% node ratio, and
-  by 0.5% at `bank_15_25`'s +3.5%. Do not tune against `total_node_ratio`.
+- **The over-detection penalty is a rounding error *for v1*, and a rounding error only
+  while the node count already tracks density.** `adj_edge_jaccard` differs from raw
+  `edge_jaccard` by ≤2.4% even at `baseline`'s +24% node ratio, and by 0.5% at
+  `bank_15_25`'s +3.5%. **Do not carry this to the learned detectors.** The adjustment is
+  `J · (1 − 0.1·ratio)` clamped at 0, i.e. linear with slope −0.1 and *zero at 11×
+  over-prediction* — so it is a rounding error at +3.5% and a catastrophe at +780%. v3's
+  detector emits a near-constant node count while true counts span 4,519–74,686 across
+  samples, and there the penalty cost **0.152** (edge Jaccard 0.806 → adj 0.654), which was
+  the single largest term in the run. Tune against `total_node_ratio` **per sample**
+  whenever the detector is not density-tracking.
 - **`tau` is inert** (0.0005 edge-Jaccard spread); the DoG scale pair is the lever
   (0.15 spread). `nms_radius_um` is the cleanest node-count control — but
   `bank_15_25` shows σ can move the score at a *fixed* node count/recall
@@ -388,6 +404,132 @@ subset. At ~0.2% annotation density that is near-uninformative; `fork_score_sepa
 **Next:** run the grid on Kaggle at `EVAL_N=25`. Local rankings of close configs do not
 transfer (26 samples, one embryo), so the σ direction and the gap-repair sign flip are the
 findings to trust; the ordering among the top rows is not.
+
+### v3 — `notebooks/baseline_v3_unet_ilp.ipynb` (submitted; the submission was broken)
+
+Learned detector (temporal 3D U-Net, 20 epochs) + `td.solvers.ILPSolver`. Grid of 11 configs
+on 15 held-out samples: best **0.790** (`v3_det_25`), every ILP config **0.40–0.45**. Results
+in `results/baseline_v3_results.zip`. Four defects, all diagnosed and all fixed in v4:
+
+1. **The grid and the submission ran different models.** The grid resolved `BEST_PATH`
+   (epoch 2, selected on `val_recall_topk`); the submit branch's
+   `BEST_PATH if (WEIGHTS_PATH is None and ...) else None` inverts on Kaggle, where
+   `WEIGHTS_PATH` is always set, and loaded the uploaded rolling checkpoint (**epoch 19**).
+   `BEST_EXPERIMENT` was therefore chosen for one model and applied to another — 470 vs
+   581–902 peaks/frame.
+2. **Node over-prediction cost 0.152** (edge Jaccard 0.806 → adj 0.654). See the corrected
+   over-detection note above.
+3. **The ILP bought 45,583 spurious forks.** v3 shipped the reference notebook's *defaults*
+   (`appearance 0.1 / disappearance 0.1`) instead of its *overrides* (`0.0 / 1.5`).
+4. **Every ILP solve returned `TIMELIMIT` and was used anyway.** One MILP per whole video,
+   ~250k binaries, 120 s budget. In the grid this destroyed the four largest samples
+   (`44b6_7e557709`: 59,908 nodes → 3,333, edge Jaccard 0.000) with no action taken on the
+   logged warning.
+
+The 8-hour Kaggle submission was **not** the notebook: its log spans 05:47:07 → 05:59:14,
+~13 minutes for 4 samples. The cost is downstream of `submission.csv`, and the plausible
+driver is its shape — 297,804 nodes, 281,864 edges, 45,583 divisions.
+
+### v4 — `notebooks/baseline_v4_unet_ilp.ipynb` (detector unchanged; everything downstream fixed)
+
+v4 **does not retrain**. It loads v3's epoch-19 checkpoint and changes only assembly, so every
+difference is attributable. Grounded in `reference_notebooks/` (gitignored, easy to miss —
+`biohub-exp196-deepcenter-gap-confirmed.ipynb` is a public **LB 0.915** notebook running *the
+same* `tracksdata` ILP).
+
+**The ILP fork gate is an identity, not a tuning knob.** A fork is bought iff
+`division_weight − p < appearance_weight`, with `p = exp(−d²/2σ²)`:
+
+| weights | gate on `p` | gate on `d` (σ=4) | measured FP |
+|---|---|---|---|
+| reference `1.0 / 0.0` | `p > 1.0` | unreachable | forks come only from a post-pass |
+| `v3_ilp` `1.0 / 0.1` | `p > 0.9` | `d < 1.84 µm` | 632 |
+| `v3_ilp_div05` `0.5 / 0.1` | `p > 0.4` | `d < 5.42 µm` | 768 |
+
+Median inter-frame motion is 1.72 µm, so v3's gate fired on ordinary motion. **Lowering
+`division_weight` widens the gate** — the intuitive fix is backwards. `disappearance = 1.5`
+with `appearance = 0.0` is also the ILP's only node-count lever: an unsupported detection
+costs 1.5 to keep, 0 to drop. Verified on synthetic over-detected data: the weight change
+alone removes 184 spurious forks and drops 231 over-detected nodes.
+
+**`det_threshold` is a cliff, and the reference's value does not transfer.** Measured on the
+epoch-19 detector (`threshold_calibration()`, 8 local samples):
+
+```
+det_threshold   0.100  0.105  0.108  0.111  0.115  0.120  0.130  0.150  0.250  0.400
+mean node ratio +2.10  +1.40  +0.70  +0.09  -0.28  -0.34  -0.41  -0.46  -0.67  -1.00
+```
+
+Peak scores are compressed into a narrow band (p50 ≈ 0.107 on every sample, max ≈ 0.42), so
+the reference's `DET_THRESHOLD = 0.96875` is meaningless here — **its detector is calibrated
+and this one is not; copy the method, not the number.** The redeeming detail: the per-sample
+*oracle* threshold (the cut yielding exactly `estimated_number_of_nodes`) spans only
+**0.1009–0.1144**, so one global cut does serve every video — it just has to be right to three
+decimals. `CFG.det_threshold` is now **0.111**, the median oracle. Re-run
+`threshold_calibration()` after any retrain; it is a property of the checkpoint.
+
+Raising the threshold also **fixes the ILP runtime**: at 90k nodes the solve hits `TIMELIMIT`
+at 120 s; at 25k it proves optimality in ~79 s.
+
+**The reference's safe-division gates reject 0 of 6 real divisions here** (`gt_division_geometry()`):
+sister separation is **8.75–14.65 µm** against its ≤8.5 ceiling, parent→daughter reaches 9.92
+against ≤7.65. This independently reproduces v2's measurement. Two consequences: the reference's
+gates are the *conservative* setting rather than the correct one (harmless at 0.96875, where it
+barely over-detects), and — the part it lacks entirely — **every gate is an upper bound, which
+cannot separate a real division from a duplicate detection.** A duplicate sits ~1 µm from its
+twin and passes them all. `safe_div_sister_min_um` is the added gate; the two populations are
+an order of magnitude apart (1.7 µm motion vs 11 µm separation), so it separates cleanly.
+`v4_ilp_measured` carries the measured envelope (sisters 6–16 µm, parent→daughter ≤10) against
+`v4_ilp`'s reference defaults.
+
+**Measured, 15 local samples, embryo `44b6` only (`results/baseline_v4/`, `results/baseline_v4_followup/`).**
+Absolute values are NOT comparable to v3's 0.790 — that came from a two-embryo Kaggle pool and
+the `44b6` videos score lower throughout. Only the matched-pair deltas below carry:
+
+| factor (matched pair) | from | to | Δ |
+|---|---|---|---|
+| `det_threshold` 0.100 → 0.111 | 0.3937 | 0.4385 | **+0.045** |
+| post-processing none → `TPF` | 0.4066 | 0.4523 | **+0.046** |
+| linker `twopass` → `td_ilp` | 0.4385 | 0.4488 | **+0.010** |
+| `det_threshold` 0.111 → 0.115 | 0.4523 | 0.4615 | +0.009 |
+| `min_track_len` 4 → 6 | 0.4615 | 0.4486 | −0.013 |
+| `min_track_len` 4 → 2 | 0.4615 | 0.4574 | −0.004 |
+| `safe_divisions` off → on | 0.4500 | 0.4488 | −0.001 |
+| fork gates reference → measured | 0.4488 | 0.4477 | −0.001 |
+
+Best local config **0.4615** (`TPF`, `det_threshold=0.115`, `min_track_len=4`, no forks).
+
+Three conclusions, one of which kills a feature this notebook builds:
+
+- **The threshold sweep splits into two different effects.** Raw `edge_jaccard` peaks at the
+  oracle cut 0.111 (0.4449) and *declines* above it (0.4424 at 0.120); the score keeps rising
+  to a 0.115–0.120 plateau purely on the under-prediction bonus. So `0.100 → 0.111` (+0.045)
+  is real detection-quality gain, and `0.111 → 0.115` (+0.009) is metric-shaped. `v4_det_100`
+  has the **highest raw edge Jaccard in the whole grid (0.4288) and the lowest score
+  (0.3937)** — the clearest possible demonstration that the penalty, not the linking, was v3's
+  problem.
+- **`safe_divisions` measures NEGATIVE and is off by default.** Every fork variant scored below
+  its no-fork twin, at **0 TP / 4–17 FP and division Jaccard 0.0 in every row**. Widening the
+  gates to the measured envelope made it worse, not better (`v4_ilp_measured` was the worst ILP
+  row). This is not a tuning failure: at ~90 emitted forks against well under one true division
+  per video, with division TP/FP/FN pooled globally, no setting pays. The machinery is kept for
+  a Kaggle re-measure (199 samples carry ~30× the divisions) but must not be enabled on faith.
+- **The reference's `min_track_len=6` is wrong here** (−0.013 against 4); `node_recall` falls
+  0.659 → 0.604, i.e. it prunes real fragments.
+
+**Guards, because v3 failed silently.** `_StatusILPSolver` captures `SolverStatus` (which
+`ILPSolver` only logs) and falls back to `twopass` on anything but `OPTIMAL`; `assemble_graph`
+warns if fewer than 50% of detections survive linking; the fork cap is asserted; and
+`report_submission` prints per-sample node ratios against local ground truth before the CSV is
+written. Checkpoint selection is deliberately **not** automated: every mode loads `WEIGHTS_SRC`
+(i.e. `WEIGHTS_PATH`, or the rolling checkpoint when it is empty) and prints the epoch it got,
+so v3's grid-vs-submission split cannot recur. Training still writes both `CKPT_PATH` (rolling)
+and `BEST_PATH` (best `val_recall_topk`); which one to submit is a human decision — and an open
+one, since `pipeline_score` peaked at epoch 9 (0.519) while epoch 2 won `val_recall_topk` and
+was never pipeline-scored, and epoch 19 is merely where training stopped. Stage order now
+follows the reference's `filter_output_graph` — gap repair → safe
+divisions → short-track filter → smoothing — because `keep_division_components` can only exempt
+a fork that already exists.
 
 ### Path resolution (`kaggle_offline/repo/scripts/dataspec.py`)
 
@@ -559,6 +701,11 @@ must start from the repo root so §0's walk-up finds `kaggle_offline/`.
 
 ## Reference docs in this repo
 
+- `reference_notebooks/` — **gitignored, so it will not show up in `git status` or a fresh
+  clone.** Holds public competition notebooks, and they are the highest-value reference in
+  the repo: `biohub-exp196-deepcenter-gap-confirmed.ipynb` is an **LB 0.915** pipeline whose
+  ILP, post-processing and audit are all explicit and directly comparable to ours. Check it
+  before designing anything downstream of detection.
 - `README.md` — environment setup steps, pointwise.
 - `docs/tracking_cellmot_api.md` — full API surface of the module.
 - `docs/baseline_models_and_training.md` — models, dataset classes, losses,

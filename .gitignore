@@ -32,3 +32,8 @@ notebooks/_3d/
 
 comparison.csv
 submission.csv
+
+reference_notebooks/
+
+# Detector checkpoints (large; uploaded to Kaggle as a Dataset, not tracked here)
+*.pt
